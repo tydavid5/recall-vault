@@ -314,6 +314,95 @@ def test_hooks_do_not_block_unrelated_tools():
     assert module._extract_payment("pay_freelancer", {"note": "hi"}) is None
 
 
+def test_nonfinite_and_boolean_caps_fail_closed():
+    """NaN and infinite caps must never disable a spending limit,
+    on the set path or in a policy file that already holds them."""
+    import json
+    import math
+
+    import tools
+
+    # Set path: NaN, infinity and booleans are rejected, as numbers
+    # and as strings, and nothing is saved.
+    with tempfile.TemporaryDirectory() as tmp:
+        data_dir = Path(tmp)
+        for key in ("per_tx_cap", "daily_cap", "confirm_above"):
+            for bad in ("nan", "inf", "-inf", float("nan"), float("inf"), True, 0, -1):
+                body = json.loads(
+                    tools.recall_vault_set_policy({key: bad}, data_dir=data_dir)
+                )
+                assert body["ok"] is False, (key, bad, body)
+        policy = load_state(data_dir=data_dir)["policy"]
+        assert policy["per_tx_cap"] == 1.0, policy
+        assert policy["daily_cap"] == 2.0, policy
+        assert policy["confirm_above"] == 0.5, policy
+        # Normal finite caps still work, including numeric strings.
+        body = json.loads(
+            tools.recall_vault_set_policy(
+                {"per_tx_cap": "1.5", "daily_cap": 3}, data_dir=data_dir
+            )
+        )
+        assert body["ok"] is True, body
+        assert load_state(data_dir=data_dir)["policy"]["per_tx_cap"] == 1.5
+
+    # Check path: a policy already holding NaN or Infinity fails
+    # closed, even for a huge payment to an allowlisted address.
+    for key in ("per_tx_cap", "daily_cap", "confirm_above"):
+        for bad in (float("nan"), float("inf"), float("-inf"), True, "nan", "inf"):
+            policy = default_policy()
+            policy[key] = bad
+            result = _check(policy, 1000000, FREELANCER, 0.0)
+            assert result["decision"] == "BLOCKED", (key, bad, result)
+            assert result["rule"] == "invalidPolicy", (key, bad, result)
+    # A NaN spent-today total cannot bypass the daily cap either.
+    result = _check(default_policy(), 0.2, FREELANCER, math.nan)
+    assert result["decision"] == "BLOCKED", result
+    # And normal finite caps still allow a normal payment.
+    assert _check(default_policy(), 0.2, FREELANCER, 0.0)["decision"] == "ALLOWED"
+
+
+def test_allowlist_matches_exact_addresses_only():
+    """A string allowlist must not substring-match, and only the exact
+    address, case included, is allowed."""
+    import json
+
+    import tools
+
+    # A single string in the policy file fails closed instead of
+    # matching any substring of itself.
+    policy = default_policy()
+    policy["allowlist"] = FREELANCER
+    for to in (FREELANCER, "freelancer", "recallwallet"):
+        result = _check(policy, 0.2, to, 0.0)
+        assert result["decision"] == "BLOCKED", (to, result)
+        assert result["rule"] == "allowlist", (to, result)
+
+    # Exact match works; substrings, superstrings and different case
+    # do not. Padding on a stored entry is stripped.
+    policy = default_policy()
+    policy["allowlist"] = ["  " + FREELANCER + "  ", FREELANCER]
+    assert _check(policy, 0.2, FREELANCER, 0.0)["decision"] == "ALLOWED"
+    for to in ("freelancer.testnet", FREELANCER + ".evil", FREELANCER.upper()):
+        assert _check(policy, 0.2, to, 0.0)["decision"] == "BLOCKED", to
+
+    # Set path: a bare string and non-string entries are rejected,
+    # duplicates and padding are cleaned.
+    with tempfile.TemporaryDirectory() as tmp:
+        data_dir = Path(tmp)
+        for bad in (FREELANCER, [FREELANCER, 42], [True]):
+            body = json.loads(
+                tools.recall_vault_set_policy({"allowlist": bad}, data_dir=data_dir)
+            )
+            assert body["ok"] is False, (bad, body)
+        body = json.loads(
+            tools.recall_vault_set_policy(
+                {"allowlist": [" a.testnet ", "a.testnet", ""]}, data_dir=data_dir
+            )
+        )
+        assert body["ok"] is True, body
+        assert load_state(data_dir=data_dir)["policy"]["allowlist"] == ["a.testnet"]
+
+
 if __name__ == "__main__":
     test_sequence()
     test_empty_allowlist_blocks_everyone()
@@ -323,4 +412,6 @@ if __name__ == "__main__":
     test_slash_set_command()
     test_store_and_ledger()
     test_hooks_do_not_block_unrelated_tools()
+    test_nonfinite_and_boolean_caps_fail_closed()
+    test_allowlist_matches_exact_addresses_only()
     print("All Recall Vault policy tests passed.")

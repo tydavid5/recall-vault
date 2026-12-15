@@ -106,7 +106,7 @@ def save_state(state, data_dir=None):
     directory = resolve_data_dir(data_dir)
     directory.mkdir(parents=True, exist_ok=True)
     _policy_path(data_dir).write_text(
-        json.dumps(state, indent=2), encoding="utf-8"
+        json.dumps(state, indent=2, allow_nan=False), encoding="utf-8"
     )
     return state
 
