@@ -12,6 +12,7 @@ plugin data directory itself.
 """
 
 import json
+import math
 
 try:
     from .policy import check_payment
@@ -45,6 +46,8 @@ def recall_vault_check(args, **kwargs):
             return _error("Need amount and to.")
         if currency != "NEAR":
             return _error("Only NEAR is supported in this version.")
+        if isinstance(amount, bool):
+            return _error("Amount is not a number.")
         try:
             amount = float(amount)
         except (TypeError, ValueError):
@@ -137,10 +140,16 @@ def recall_vault_set_policy(args, **kwargs):
         changed = []
         for key in ("per_tx_cap", "daily_cap", "confirm_above"):
             if key in args and args.get(key) is not None:
+                if isinstance(args.get(key), bool):
+                    return _error("%s must be a number." % key)
                 try:
                     value = float(args.get(key))
                 except (TypeError, ValueError):
                     return _error("%s must be a number." % key)
+                # NaN passes a plain value <= 0 test, and infinity is
+                # never exceeded, so either would disable the cap.
+                if not math.isfinite(value):
+                    return _error("%s must be a finite number." % key)
                 if value <= 0:
                     return _error("%s must be greater than zero." % key)
                 policy[key] = value
@@ -149,7 +158,13 @@ def recall_vault_set_policy(args, **kwargs):
             allowlist = args.get("allowlist")
             if not isinstance(allowlist, list):
                 return _error("Allowlist must be a list of addresses.")
-            cleaned = [str(a).strip() for a in allowlist if str(a).strip()]
+            if any(not isinstance(a, str) for a in allowlist):
+                return _error("Allowlist must be a list of addresses.")
+            cleaned = []
+            for a in allowlist:
+                address = a.strip()
+                if address and address not in cleaned:
+                    cleaned.append(address)
             policy["allowlist"] = cleaned
             changed.append("allowlist")
         if args.get("reset_spent"):
